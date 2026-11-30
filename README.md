@@ -1,49 +1,49 @@
-# Odoo 20 Community en Ubuntu Server
+# Odoo 20 Community on Ubuntu Server
 
-Esta rama instala Odoo 20 Community desde el código oficial en Ubuntu Server 24.04 LTS (Noble), en `arm64` o `amd64`. Usa Python 3.12 y PostgreSQL 16 de Ubuntu, habilita un servicio de systemd e instala wkhtmltopdf con Qt parcheado para los informes PDF.
+This installer builds an Odoo 20 Community instance from the official source on Ubuntu Server 24.04 LTS (Noble). It supports `arm64` and `amd64`, uses Ubuntu's Python 3.12 and PostgreSQL 16 packages, and runs Odoo as a systemd service. For PDF reports, it installs wkhtmltopdf with patched Qt.
 
-El instalador está pensado para una instancia nueva. Si ya hay otra instancia en el servidor, elige un usuario y puertos libres. Para migrar una base existente se requiere un proceso de actualización de Odoo.
+Use the installer for a new instance. If the server already hosts Odoo, choose a new service user and unused ports. Migrating an existing database requires a separate Odoo upgrade.
 
-## Instalar
+## Install
 
-Comprueba que `dpkg --print-architecture` muestre `arm64` en el servidor ARM. Descarga y ejecuta el script con un usuario que tenga acceso a `sudo`.
+On an ARM server, run `dpkg --print-architecture` and check that it returns `arm64`. Download and run the installer from an account with `sudo` access.
 
 ```bash
 curl -fL https://raw.githubusercontent.com/Charliewwk/InstallScript/20.0/odoo_install.sh -o odoo_install.sh
 sudo bash odoo_install.sh
 ```
 
-Odoo escucha en `127.0.0.1:8069` por defecto. Para abrirlo desde tu computadora, inicia un túnel SSH y luego entra en `http://localhost:8069/web/database/manager`.
+By default, Odoo listens on `127.0.0.1:8069`. To connect from your computer, open an SSH tunnel using your server's username and hostname. Keep the tunnel open and visit `http://localhost:8069/web/database/manager` in your browser.
 
 ```bash
-ssh -N -L 8069:127.0.0.1:8069 usuario@servidor
+ssh -N -L 8069:127.0.0.1:8069 user@server
 ```
 
-El instalador genera una contraseña maestra para el administrador de bases de datos. Para consultarla en el servidor, usa `sudo sed -n 's/^admin_passwd = //p' /etc/odoo-server.conf`. La cuenta de administrador de Odoo se configura al crear la primera base.
+The installer generates a master password for the database manager. To read it on the server, run `sudo sed -n 's/^admin_passwd = //p' /etc/odoo-server.conf`. You set up the Odoo administrator account when you create the first database.
 
-## Opciones
+## Installation options
 
-Pasa las opciones antes de `bash` en la orden de instalación. Por ejemplo, para habilitar el acceso directo por la red y usar el puerto 8070:
+Set variables before `bash` in the installation command. This example makes Odoo accessible over the network on port 8070.
 
 ```bash
 sudo ODOO_BIND_ADDRESS=0.0.0.0 OE_PORT=8070 bash odoo_install.sh
 ```
 
-| Variable | Predeterminado | Uso |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `OE_USER` | `odoo` | Usuario del servicio y rol local de PostgreSQL. También define los nombres del servicio y de sus rutas. |
-| `OE_PORT` | `8069` | Puerto HTTP de Odoo. |
-| `ODOO_BIND_ADDRESS` | `127.0.0.1` | Usa `0.0.0.0` para escuchar en todas las interfaces IPv4. |
-| `ODOO_WORKERS` | `0` | Número de procesos HTTP. Con un valor mayor que cero, Odoo usa un puerto separado para WebSocket. |
-| `LONGPOLLING_PORT` | `8072` | Puerto gevent de Odoo cuando hay procesos HTTP. |
-| `INSTALL_WKHTMLTOPDF` | `True` | Instala el paquete con Qt parcheado para la arquitectura del servidor. |
-| `INSTALL_NGINX` | `False` | Habilita el proxy inverso. Requiere `WEBSITE_NAME` y el bind local. |
-| `WEBSITE_NAME` | vacío | Nombre DNS o IP para el sitio Nginx. |
-| `ENABLE_SSL` | `False` | Obtiene un certificado con Certbot. Requiere Nginx, un dominio público que apunte al servidor y un correo en `ADMIN_EMAIL`. |
+| `OE_USER` | `odoo` | Names the system user and local PostgreSQL role. The installer also uses this name for the service and its paths. |
+| `OE_PORT` | `8069` | HTTP port for Odoo. |
+| `ODOO_BIND_ADDRESS` | `127.0.0.1` | Set to `0.0.0.0` to listen on all IPv4 interfaces. |
+| `ODOO_WORKERS` | `0` | Number of HTTP worker processes. With one or more workers, Odoo uses a separate port for WebSocket connections. |
+| `LONGPOLLING_PORT` | `8072` | Port for the gevent service when HTTP workers are enabled. |
+| `INSTALL_WKHTMLTOPDF` | `True` | Installs the wkhtmltopdf package with patched Qt for the server's architecture. |
+| `INSTALL_NGINX` | `False` | Enables the Nginx reverse proxy. Set `WEBSITE_NAME` and leave `ODOO_BIND_ADDRESS` set to `127.0.0.1`. |
+| `WEBSITE_NAME` | empty | DNS name or IP address for the Nginx site. |
+| `ENABLE_SSL` | `False` | Requests a certificate through Certbot. Enable Nginx, point a public domain at the server, and set `ADMIN_EMAIL` to your email address. |
 
-Para definir la contraseña maestra manualmente, edita `OE_SUPERADMIN` y fija `GENERATE_RANDOM_PASSWORD` en `False` en tu copia del script antes de ejecutarlo.
+To choose the master password yourself, set `OE_SUPERADMIN` to your password and `GENERATE_RANDOM_PASSWORD` to `False` in your copy of the script before running it.
 
-## Verificar
+## Verify the installation
 
 ```bash
 sudo systemctl status odoo-server --no-pager
@@ -51,8 +51,10 @@ curl -fsS 'http://127.0.0.1:8069/web/health?db_server_status=1'
 wkhtmltopdf --version
 ```
 
-El endpoint debe devolver `"status": "pass"` y `"db_server_status": true`. La versión de wkhtmltopdf debe mostrar `with patched qt`. El registro de Odoo queda en `/var/log/odoo/odoo-server.log`, los módulos propios van en `/odoo/custom/addons` y los datos de Odoo quedan en `/odoo/data`.
+The health endpoint should return `"status": "pass"` and `"db_server_status": true`. The wkhtmltopdf version should include `with patched qt`.
 
-- [Instalación desde código fuente en Odoo 20](https://www.odoo.com/documentation/20.0/administration/on_premise/source.html)
-- [Imagen oficial de Odoo 20 para Noble y selección de wkhtmltopdf por arquitectura](https://github.com/odoo/docker/blob/master/20.0/Dockerfile)
-- [Rama del instalador para Odoo 19](https://github.com/Charliewwk/InstallScript/tree/19.0)
+With the default service user, Odoo writes its log to `/var/log/odoo/odoo-server.log` and stores its data in `/odoo/data`. Place custom modules in `/odoo/custom/addons`.
+
+- [Odoo 20 source installation guide](https://www.odoo.com/documentation/20.0/administration/on_premise/source.html)
+- [Official Odoo 20 Dockerfile for Noble, including the wkhtmltopdf package for each architecture](https://github.com/odoo/docker/blob/master/20.0/Dockerfile)
+- [Odoo 19 installer branch](https://github.com/Charliewwk/InstallScript/tree/19.0)
