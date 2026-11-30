@@ -41,13 +41,15 @@ jobs:
 
           wkhtmltopdf --version | grep -F 'with patched qt'
           command -v pdftotext >/dev/null || sudo apt-get install -y poppler-utils
-          printf '%s\n' '<html><body>Odoo PDF header</body></html>' > "$RUNNER_TEMP/header.html"
-          printf '%s\n' '<html><body>Odoo PDF body</body></html>' > "$RUNNER_TEMP/body.html"
-          wkhtmltopdf --enable-local-file-access --margin-top 25mm \
-            --header-html "$RUNNER_TEMP/header.html" "$RUNNER_TEMP/body.html" "$RUNNER_TEMP/smoke.pdf"
-          pdftotext "$RUNNER_TEMP/smoke.pdf" "$RUNNER_TEMP/smoke.txt"
-          grep -F 'Odoo PDF header' "$RUNNER_TEMP/smoke.txt"
-          grep -F 'Odoo PDF body' "$RUNNER_TEMP/smoke.txt"
+          pdf_fixture='<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body style="font-family: DejaVu Sans">%s</body></html>'
+          printf "$pdf_fixture\n" OdooPDFHeader > "$RUNNER_TEMP/header.html"
+          printf "$pdf_fixture\n" OdooPDFBody > "$RUNNER_TEMP/body.html"
+          wkhtmltopdf --enable-local-file-access --margin-top 25mm --header-spacing 3 \
+            --header-html "file://$RUNNER_TEMP/header.html" "$RUNNER_TEMP/body.html" "$RUNNER_TEMP/smoke.pdf"
+          pdftotext -layout "$RUNNER_TEMP/smoke.pdf" "$RUNNER_TEMP/smoke.txt"
+          cat "$RUNNER_TEMP/smoke.txt"
+          grep -F 'OdooPDFBody' "$RUNNER_TEMP/smoke.txt"
+          grep -F 'OdooPDFHeader' "$RUNNER_TEMP/smoke.txt"
 
       - name: Show service logs on failure
         if: failure()
