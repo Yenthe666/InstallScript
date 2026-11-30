@@ -1,469 +1,250 @@
 #!/bin/bash
-################################################################################
-# Script for installing Odoo 19 on Ubuntu 24.04 (could be used for other version too)
-# Author: Yenthe Van Ginneken
-#-------------------------------------------------------------------------------
-# This script will install Odoo on your Ubuntu server. It can install multiple Odoo instances
-# in one Ubuntu because of the different xmlrpc_ports
-#-------------------------------------------------------------------------------
-# Make a new file:
-# sudo nano odoo-install.sh
-# Place this content in it and then make the file executable:
-# sudo chmod +x odoo-install.sh
-# Execute the script to install Odoo:
-# ./odoo-install
-################################################################################
+# Install Odoo 20 Community from source on Ubuntu Server 24.04 LTS.
+# Based on the installer by Yenthe Van Ginneken.
 
-OE_USER="odoo"
+set -Eeuo pipefail
+trap 'printf "Installation failed at line %s. See the error above.\n" "$LINENO" >&2' ERR
+
+OE_VERSION="20.0"
+OE_USER="${OE_USER:-odoo}"
+OE_PORT="${OE_PORT:-8069}"
 OE_HOME="/$OE_USER"
-OE_HOME_EXT="/$OE_USER/${OE_USER}-server"
-# The default port where this Odoo instance will run under (provided you use the command -c in the terminal)
-# Set to true if you want to install it, false if you don't need it or have it already installed.
-INSTALL_WKHTMLTOPDF="True"
-# Set the default Odoo port (you still have to use -c /etc/odoo-server.conf for example to use this.)
-OE_PORT="8069"
-# Choose the Odoo version which you want to install. For example: 16.0, 15.0, 14.0 or saas-22. When using 'master' the master version will be installed.
-# IMPORTANT! This script contains extra libraries that are specifically needed for Odoo 17.0
-OE_VERSION="19.0"
-# Set this to True if you want to install the Odoo enterprise version!
-IS_ENTERPRISE="False"
-# Installs postgreSQL V16 instead of defaults (e.g V12 for Ubuntu 20/22) - this improves performance
-INSTALL_POSTGRESQL_SIXTEEN="True"
-# Set this to True if you want to install Nginx!
-INSTALL_NGINX="False"
-# Set the superadmin password - if GENERATE_RANDOM_PASSWORD is set to "True" we will automatically generate a random password, otherwise we use this one
-OE_SUPERADMIN="admin"
-# Set to "True" to generate a random password, "False" to use the variable in OE_SUPERADMIN
-GENERATE_RANDOM_PASSWORD="True"
+OE_HOME_EXT="$OE_HOME/${OE_USER}-server"
 OE_CONFIG="${OE_USER}-server"
-# Set the website name
-WEBSITE_NAME="_"
-# Set the default Odoo longpolling port (you still have to use -c /etc/odoo-server.conf for example to use this.)
-LONGPOLLING_PORT="8072"
-# Set to "True" to install certbot and have ssl enabled, "False" to use http
-ENABLE_SSL="True"
-# Provide Email to register ssl certificate
-ADMIN_EMAIL="odoo@example.com"
+OE_SUPERADMIN="${OE_SUPERADMIN:-}"
+GENERATE_RANDOM_PASSWORD="${GENERATE_RANDOM_PASSWORD:-True}"
+ODOO_BIND_ADDRESS="${ODOO_BIND_ADDRESS:-127.0.0.1}"
+ODOO_WORKERS="${ODOO_WORKERS:-0}"
+LONGPOLLING_PORT="${LONGPOLLING_PORT:-8072}"
+INSTALL_WKHTMLTOPDF="${INSTALL_WKHTMLTOPDF:-True}"
+INSTALL_NGINX="${INSTALL_NGINX:-False}"
+ENABLE_SSL="${ENABLE_SSL:-False}"
+WEBSITE_NAME="${WEBSITE_NAME:-}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-}"
 
-# Helper: pip install with optional --break-system-packages (Ubuntu 24.04 / PEP 668)
-pip_install() {
-  if pip3 help install 2>/dev/null | grep -q -- '--break-system-packages'; then
-    sudo -H pip3 install --break-system-packages "$@"
-  else
-    sudo -H pip3 install "$@"
-  fi
-}
-##
+config_file="/etc/$OE_CONFIG.conf"
+service_file="/etc/systemd/system/$OE_CONFIG.service"
+nginx_site="/etc/nginx/sites-available/$OE_CONFIG"
+nginx_enabled_site="/etc/nginx/sites-enabled/$OE_CONFIG"
 
-## ### WKHTMLTOPDF download & arch detection (x86/x86_64/ARM) ##
-# Installed from the Ubuntu 24.04 repositories
-
-detect_arch() {
-  local arch_raw
-  arch_raw="$(dpkg --print-architecture 2>/dev/null || uname -m)"
-
-  case "$arch_raw" in
-    amd64|x86_64)   ARCH_DEB="amd64";;
-    i386|i686)      ARCH_DEB="i386";;
-    arm64|aarch64)  ARCH_DEB="arm64";;
-    armhf|armv7l)   ARCH_DEB="armhf";;
-    *)              ARCH_DEB="$arch_raw";;
-  esac
-
-  UBUNTU_CODENAME="$(lsb_release -c -s 2>/dev/null || echo noble)"
-  UBUNTU_RELEASE="$(lsb_release -r -s 2>/dev/null || echo 24.04)"
+die() {
+    printf '%s\n' "$*" >&2
+    exit 1
 }
 
-install_wkhtmltopdf_from_ubuntu() {
-  sudo apt-get update -y
-  if sudo apt-get install -y wkhtmltopdf; then
-    echo "wkhtmltopdf installed from Ubuntu repositories ($ARCH_DEB)."
-    return 0
-  fi
-  return 1
-
-wkhtml_create_symlinks_if_needed() {
-  # symlinks
-  if [ -x /usr/local/bin/wkhtmltopdf ] && ! command -v wkhtmltopdf >/dev/null 2>&1; then
-    sudo ln -s /usr/local/bin/wkhtmltopdf /usr/bin || true
-  fi
-  if [ -x /usr/local/bin/wkhtmltoimage ] && ! command -v wkhtmltoimage >/dev/null 2>&1; then
-    sudo ln -s /usr/local/bin/wkhtmltoimage /usr/bin || true
-  fi
+validate_port() {
+    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 )) ||
+        die "Invalid port: $1"
 }
 
-detect_arch
-
-#--------------------------------------------------
-# Update Server
-#--------------------------------------------------
-echo -e "\n---- Update Server ----"
-# universe package is for Ubuntu 18.x
-# sudo add-apt-repository universe
-# libpng12-0 dependency for wkhtmltopdf for older Ubuntu versions
-# sudo add-apt-repository "deb http://mirrors.kernel.org/ubuntu/ xenial main"
-sudo apt-get update -y
-sudo apt-get upgrade -y
-sudo apt-get install -y libpq-dev
-
-#--------------------------------------------------
-# Install PostgreSQL Server
-#--------------------------------------------------
-echo -e "\n---- Install PostgreSQL Server ----"
-if [ "$INSTALL_POSTGRESQL_SIXTEEN" = "True" ]; then
-    echo -e "\n---- Installing postgreSQL V16 due to the user it's choise ----"
-    sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc|sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
-    sudo sh -c 'echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
-    sudo apt-get update -y
-    sudo apt-get install -y postgresql-16
-    if [ "$IS_ENTERPRISE" = "True" ]; then
-      # Ensure PostgreSQL is running before pgvector setup (Ubuntu 24.04 uses systemd)
-      sudo systemctl start postgresql || true
-      # pgvector is only needed for Enterprise AI features
-      sudo apt-get install -y postgresql-16-pgvector
-      # Wait for PostgreSQL to become available
-      until sudo -u postgres pg_isready >/dev/null 2>&1; do sleep 1; done
-      # Create vector extension using a heredoc to avoid any quoting issues
-      sudo -u postgres psql -v ON_ERROR_STOP=1 -d template1 <<'SQL'
-CREATE EXTENSION IF NOT EXISTS vector;
-SQL
-    fi
-else
-    echo -e "\n---- Installing the default postgreSQL version based on Linux version ----"
-    sudo apt-get install postgresql postgresql-server-dev-all -y
-fi
-
-echo -e "\n---- Creating the ODOO PostgreSQL User  ----"
-sudo su - postgres -c "createuser -s $OE_USER" 2> /dev/null || true
-
-#--------------------------------------------------
-# Install Dependencies
-#--------------------------------------------------
-echo -e "\n--- Installing Python 3 + pip3 --"
-sudo apt-get install -y python3 python3-pip
-sudo apt-get install git python3-cffi build-essential wget python3-dev python3-venv python3-wheel libxslt-dev libzip-dev libldap2-dev libsasl2-dev python3-setuptools node-less libpng-dev libjpeg-dev gdebi -y
-
-echo -e "\n---- Install python packages/requirements ----"
-pip_install -r https://github.com/odoo/odoo/raw/${OE_VERSION}/requirements.txt
-
-# Extra: ensure phonenumbers is installed
-pip_install phonenumbers
-
-echo -e "\n---- Installing nodeJS NPM and rtlcss for LTR support ----"
-sudo apt-get install nodejs npm -y
-sudo npm install -g rtlcss
-
-#--------------------------------------------------
-# Install Wkhtmltopdf if needed
-#--------------------------------------------------
-if [ "$INSTALL_WKHTMLTOPDF" = "True" ]; then
-  echo -e "\n---- Installing wkhtmltopdf (architecture detected: $ARCH_DEB) ----"
-
-  if install_wkhtmltopdf_from_ubuntu; then
-    :
-  else
-    echo -e "\n---- Could not install from the Ubuntu repositories ----."
-  fi
-
-  echo -e "\n---- Ensure that the links are in /usr/local/bin ----"
-  wkhtml_create_symlinks_if_needed
-
-  if command -v wkhtmltopdf >/dev/null 2>&1; then
-    echo -e "\n---- wkhtmltopdf available at: $(command -v wkhtmltopdf) ----"
-  else
-    echo -e "\n----- WARNING: wkhtmltopdf was not installed. You can install it manually later ----"
-  fi
-else
-  echo -e "\n---- Wkhtmltopdf will not be installed at the user's choice ----"
-fi
-
-echo -e "\n---- Create ODOO system user ----"
-sudo adduser --system --quiet --shell=/bin/bash --home=$OE_HOME --gecos 'ODOO' --group $OE_USER
-#The user should also be added to the sudo'ers group.
-sudo adduser $OE_USER sudo
-
-echo -e "\n---- Create Log directory ----"
-sudo mkdir /var/log/$OE_USER
-sudo chown $OE_USER:$OE_USER /var/log/$OE_USER
-
-#--------------------------------------------------
-# Install ODOO
-#--------------------------------------------------
-echo -e "\n==== Installing ODOO Server ===="
-sudo git clone --depth 1 --branch $OE_VERSION https://www.github.com/odoo/odoo $OE_HOME_EXT/
-
-if [ $IS_ENTERPRISE = "True" ]; then
-    # Odoo Enterprise install!
-    pip_install psycopg2-binary pdfminer.six
-    sudo su $OE_USER -c "mkdir $OE_HOME/enterprise"
-    sudo su $OE_USER -c "mkdir $OE_HOME/enterprise/addons"
-
-    GITHUB_RESPONSE=$(sudo git clone --depth 1 --branch $OE_VERSION https://www.github.com/odoo/enterprise "$OE_HOME/enterprise/addons" 2>&1)
-    while [[ $GITHUB_RESPONSE == *"Authentication"* ]]; do
-        echo "------------------------WARNING------------------------------"
-        echo "Your authentication with Github has failed! Please try again."
-        printf "In order to clone and install the Odoo enterprise version you \nneed to be an offical Odoo partner and you need access to\nhttp://github.com/odoo/enterprise.\n"
-        echo "TIP: Press ctrl+c to stop this script."
-        echo "-------------------------------------------------------------"
-        echo " "
-        GITHUB_RESPONSE=$(sudo git clone --depth 1 --branch $OE_VERSION https://www.github.com/odoo/enterprise "$OE_HOME/enterprise/addons" 2>&1)
-    done
-
-    echo -e "\n---- Added Enterprise code under $OE_HOME/enterprise/addons ----"
-    echo -e "\n---- Installing Enterprise specific libraries ----"
-    pip_install num2words ofxparse dbfread ebaysdk firebase_admin pyOpenSSL
-    sudo npm install -g less
-    sudo npm install -g less-plugin-clean-css
-fi
-
-echo -e "\n---- Create custom module directory ----"
-sudo su $OE_USER -c "mkdir $OE_HOME/custom"
-sudo su $OE_USER -c "mkdir $OE_HOME/custom/addons"
-
-echo -e "\n---- Setting permissions on home folder ----"
-sudo chown -R $OE_USER:$OE_USER $OE_HOME/*
-
-echo -e "* Create server config file"
-
-
-sudo touch /etc/${OE_CONFIG}.conf
-echo -e "* Creating server config file"
-sudo su root -c "printf '[options] \n; This is the password that allows database operations:\n' >> /etc/${OE_CONFIG}.conf"
-if [ $GENERATE_RANDOM_PASSWORD = "True" ]; then
-    echo -e "* Generating random admin password"
-    OE_SUPERADMIN=$(cat /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 16 | head -n 1)
-fi
-sudo su root -c "printf 'admin_passwd = ${OE_SUPERADMIN}\n' >> /etc/${OE_CONFIG}.conf"
-if [ $OE_VERSION > "11.0" ];then
-    sudo su root -c "printf 'http_port = ${OE_PORT}\n' >> /etc/${OE_CONFIG}.conf"
-else
-    sudo su root -c "printf 'xmlrpc_port = ${OE_PORT}\n' >> /etc/${OE_CONFIG}.conf"
-fi
-sudo su root -c "printf 'logfile = /var/log/${OE_USER}/${OE_CONFIG}.log\n' >> /etc/${OE_CONFIG}.conf"
-
-if [ $IS_ENTERPRISE = "True" ]; then
-    sudo su root -c "printf 'addons_path=${OE_HOME}/enterprise/addons,${OE_HOME_EXT}/addons\n' >> /etc/${OE_CONFIG}.conf"
-else
-    sudo su root -c "printf 'addons_path=${OE_HOME_EXT}/addons,${OE_HOME}/custom/addons\n' >> /etc/${OE_CONFIG}.conf"
-fi
-sudo chown $OE_USER:$OE_USER /etc/${OE_CONFIG}.conf
-sudo chmod 640 /etc/${OE_CONFIG}.conf
-
-echo -e "* Create startup file"
-sudo su root -c "echo '#!/bin/sh' >> $OE_HOME_EXT/start.sh"
-sudo su root -c "echo 'sudo -u $OE_USER $OE_HOME_EXT/odoo-bin --config=/etc/${OE_CONFIG}.conf' >> $OE_HOME_EXT/start.sh"
-sudo chmod 755 $OE_HOME_EXT/start.sh
-
-#--------------------------------------------------
-# Adding ODOO as a deamon (initscript)
-#--------------------------------------------------
-
-echo -e "* Create init file"
-cat <<EOF > ~/$OE_CONFIG
-#!/bin/sh
-### BEGIN INIT INFO
-# Provides: $OE_CONFIG
-# Required-Start: \$remote_fs \$syslog
-# Required-Stop: \$remote_fs \$syslog
-# Should-Start: \$network
-# Should-Stop: \$network
-# Default-Start: 2 3 4 5
-# Default-Stop: 0 1 6
-# Short-Description: Enterprise Business Applications
-# Description: ODOO Business Applications
-### END INIT INFO
-PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin
-DAEMON=$OE_HOME_EXT/odoo-bin
-NAME=$OE_CONFIG
-DESC=$OE_CONFIG
-# Specify the user name (Default: odoo).
-USER=$OE_USER
-# Specify an alternate config file (Default: /etc/openerp-server.conf).
-CONFIGFILE="/etc/${OE_CONFIG}.conf"
-# pidfile
-PIDFILE=/var/run/\${NAME}.pid
-# Additional options that are passed to the Daemon.
-DAEMON_OPTS="-c \$CONFIGFILE"
-[ -x \$DAEMON ] || exit 0
-[ -f \$CONFIGFILE ] || exit 0
-checkpid() {
-[ -f \$PIDFILE ] || return 1
-pid=\`cat \$PIDFILE\`
-[ -d /proc/\$pid ] && return 0
-return 1
-}
-case "\${1}" in
-start)
-echo -n "Starting \${DESC}: "
-start-stop-daemon --start --quiet --pidfile \$PIDFILE \
---chuid \$USER --background --make-pidfile \
---exec \$DAEMON -- \$DAEMON_OPTS
-echo "\${NAME}."
-;;
-stop)
-echo -n "Stopping \${DESC}: "
-start-stop-daemon --stop --quiet --pidfile \$PIDFILE \
---oknodo
-echo "\${NAME}."
-;;
-restart|force-reload)
-echo -n "Restarting \${DESC}: "
-start-stop-daemon --stop --quiet --pidfile \$PIDFILE \
---oknodo
-sleep 1
-start-stop-daemon --start --quiet --pidfile \$PIDFILE \
---chuid \$USER --background --make-pidfile \
---exec \$DAEMON -- \$DAEMON_OPTS
-echo "\${NAME}."
-;;
-*)
-N=/etc/init.d/\$NAME
-echo "Usage: \$NAME {start|stop|restart|force-reload}" >&2
-exit 1
-;;
+[[ $EUID -eq 0 ]] || die "Run this installer with sudo."
+source /etc/os-release
+[[ ${ID:-} == ubuntu && ${VERSION_CODENAME:-} == noble && ${VERSION_ID:-} == 24.04 ]] ||
+    die "This installer requires Ubuntu 24.04 LTS (Noble)."
+arch=$(dpkg --print-architecture)
+case "$arch" in
+    arm64) wkhtml_sha1=90f6e69896d51ef77339d3f3a20f8582bdf496cc ;;
+    amd64) wkhtml_sha1=967390a759707337b46d1c02452e2bb6b2dc6d59 ;;
+    *) die "Unsupported architecture: $arch. Use arm64 or amd64." ;;
 esac
-exit 0
+[[ $(ps -p 1 -o comm=) == systemd ]] || die "This installer requires systemd."
+
+[[ $OE_USER =~ ^[a-z_][a-z0-9_-]{0,25}$ ]] || die "Invalid OE_USER: $OE_USER"
+validate_port "$OE_PORT"
+validate_port "$LONGPOLLING_PORT"
+[[ $ODOO_WORKERS =~ ^(0|[1-9][0-9]*)$ ]] || die "ODOO_WORKERS must be a non-negative integer."
+[[ $ODOO_BIND_ADDRESS == 127.0.0.1 || $ODOO_BIND_ADDRESS == 0.0.0.0 ]] ||
+    die "ODOO_BIND_ADDRESS must be 127.0.0.1 or 0.0.0.0."
+for option in INSTALL_WKHTMLTOPDF INSTALL_NGINX ENABLE_SSL GENERATE_RANDOM_PASSWORD; do
+    [[ ${!option} == True || ${!option} == False ]] || die "$option must be True or False."
+done
+if [[ $GENERATE_RANDOM_PASSWORD == False ]]; then
+    [[ -n $OE_SUPERADMIN && ! $OE_SUPERADMIN =~ ^[[:space:]] && ! $OE_SUPERADMIN =~ [[:space:]]$ &&
+        $OE_SUPERADMIN != *$'\n'* && $OE_SUPERADMIN != *$'\r'* ]] ||
+        die "Set a non-empty OE_SUPERADMIN on one line, with no leading or trailing whitespace."
+fi
+if [[ $INSTALL_NGINX == True ]]; then
+    [[ $WEBSITE_NAME =~ ^[[:alnum:]][[:alnum:].-]*$ ]] ||
+        die "Set WEBSITE_NAME to the DNS name or IP address for this Nginx site."
+    [[ $ODOO_BIND_ADDRESS == 127.0.0.1 ]] ||
+        die "Use ODOO_BIND_ADDRESS=127.0.0.1 with Nginx."
+    [[ ! -e $nginx_site && ! -L $nginx_site && ! -e $nginx_enabled_site && ! -L $nginx_enabled_site ]] ||
+        die "An Nginx site named $OE_CONFIG already exists."
+fi
+if [[ $ENABLE_SSL == True ]]; then
+    [[ $INSTALL_NGINX == True && $WEBSITE_NAME == *.* &&
+        $ADMIN_EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+$ && $ADMIN_EMAIL != odoo@example.com ]] ||
+        die "Set INSTALL_NGINX=True, WEBSITE_NAME to a public DNS name and ADMIN_EMAIL for HTTPS."
+fi
+
+exec 9>/run/odoo-install.lock
+flock -n 9 || die "Another Odoo installation is already running."
+
+if getent passwd "$OE_USER" >/dev/null || getent group "$OE_USER" >/dev/null; then
+    die "The system user or group $OE_USER already exists. Choose a fresh OE_USER."
+fi
+for path in "$OE_HOME" "$config_file" "$service_file" "/etc/init.d/$OE_CONFIG" "/var/log/$OE_USER"; do
+    [[ ! -e $path && ! -L $path ]] || die "$path already exists. Choose a fresh OE_USER."
+done
+[[ -z $(ss -H -ltn "sport = :$OE_PORT") ]] || die "Port $OE_PORT is already in use."
+if [[ $ODOO_WORKERS != 0 ]]; then
+    [[ $OE_PORT != "$LONGPOLLING_PORT" ]] || die "The HTTP and gevent ports must differ."
+    [[ -z $(ss -H -ltn "sport = :$LONGPOLLING_PORT") ]] || die "Port $LONGPOLLING_PORT is already in use."
+fi
+
+echo "Installing PostgreSQL 16 and system dependencies from Ubuntu Noble..."
+apt-get update
+apt-get install -y --no-install-recommends \
+    postgresql-16 ca-certificates curl git iproute2 openssl python3 python3-phonenumbers
+systemctl start postgresql
+pg_version=$(runuser -u postgres -- psql --host=/var/run/postgresql --port=5432 -XAt --no-password -v ON_ERROR_STOP=1 -d postgres -c 'SHOW server_version_num')
+[[ $pg_version =~ ^[0-9]+$ ]] && (( pg_version >= 160000 )) ||
+    die "The local PostgreSQL cluster on the default socket and port must be version 16 or newer."
+existing_role=$(runuser -u postgres -- psql --host=/var/run/postgresql --port=5432 -XAt --no-password -v ON_ERROR_STOP=1 -d postgres \
+    -c "SELECT rolname FROM pg_roles WHERE rolname = '$OE_USER'")
+[[ -z $existing_role ]] || die "The PostgreSQL role $OE_USER already exists. Choose a fresh OE_USER."
+
+if [[ $INSTALL_WKHTMLTOPDF == True ]]; then
+    current_wkhtml=$(wkhtmltopdf --version 2>/dev/null || :)
+    if [[ $current_wkhtml != 'wkhtmltopdf 0.12.6'*' (with patched qt)' ]]; then
+        echo "Installing wkhtmltopdf with patched Qt ($arch)..."
+        # Odoo's official Noble image uses these Jammy builds and upstream checksums.
+        wkhtml_temp=$(mktemp -d)
+        trap 'rm -rf -- "$wkhtml_temp"' EXIT
+        chmod 0755 "$wkhtml_temp"
+        wkhtml_package="wkhtmltox_0.12.6.1-3.jammy_${arch}.deb"
+        curl -fLSs --retry 3 \
+            "https://github.com/wkhtmltopdf/packaging/releases/download/0.12.6.1-3/$wkhtml_package" \
+            -o "$wkhtml_temp/$wkhtml_package"
+        printf '%s  %s\n' "$wkhtml_sha1" "$wkhtml_temp/$wkhtml_package" | sha1sum -c -
+        apt-get install -y --no-install-recommends "$wkhtml_temp/$wkhtml_package"
+    fi
+    wkhtml_version=$(wkhtmltopdf --version)
+    [[ $wkhtml_version == 'wkhtmltopdf 0.12.6'*' (with patched qt)' ]] ||
+        die "wkhtmltopdf with patched Qt is required. Found: $wkhtml_version"
+fi
+
+echo "Installing Odoo $OE_VERSION Community..."
+adduser --system --quiet --home "$OE_HOME" --shell /usr/sbin/nologin --group "$OE_USER"
+install -d -m 0750 -o "$OE_USER" -g "$OE_USER" "$OE_HOME" "$OE_HOME/data" "/var/log/$OE_USER"
+install -d -m 0755 -o "$OE_USER" -g "$OE_USER" "$OE_HOME/custom/addons"
+runuser -u "$OE_USER" -- git clone --depth 1 --single-branch --branch "$OE_VERSION" \
+    https://github.com/odoo/odoo.git "$OE_HOME_EXT"
+
+# Use the Debian package list exported by the same Odoo revision we will run.
+package_list=$(runuser -u "$OE_USER" -- sh "$OE_HOME_EXT/setup/debinstall.sh" --list)
+read -r -a odoo_packages <<< "$package_list"
+(( ${#odoo_packages[@]} > 0 )) || die "Odoo returned an empty dependency list."
+apt-get install -y --no-install-recommends -- "${odoo_packages[@]}"
+
+runuser -u postgres -- createuser --host=/var/run/postgresql --port=5432 --no-password --createdb --no-createrole --no-superuser "$OE_USER"
+runuser -u "$OE_USER" -- psql --host=/var/run/postgresql --port=5432 -XAt --no-password -v ON_ERROR_STOP=1 -d postgres -c 'SELECT current_user'
+
+if [[ $GENERATE_RANDOM_PASSWORD == True ]]; then
+    OE_SUPERADMIN=$(openssl rand -hex 24)
+fi
+install -m 0640 -o "$OE_USER" -g "$OE_USER" /dev/null "$config_file"
+cat > "$config_file" <<EOF
+[options]
+admin_passwd = $OE_SUPERADMIN
+db_host = /var/run/postgresql
+db_port = 5432
+db_user = $OE_USER
+data_dir = $OE_HOME/data
+addons_path = $OE_HOME_EXT/addons,$OE_HOME/custom/addons
+http_interface = $ODOO_BIND_ADDRESS
+http_port = $OE_PORT
+gevent_port = $LONGPOLLING_PORT
+workers = $ODOO_WORKERS
+proxy_mode = $INSTALL_NGINX
+logfile = /var/log/$OE_USER/$OE_CONFIG.log
 EOF
 
-echo -e "* Security Init File"
-sudo mv ~/$OE_CONFIG /etc/init.d/$OE_CONFIG
-sudo chmod 755 /etc/init.d/$OE_CONFIG
-sudo chown root: /etc/init.d/$OE_CONFIG
+cat > "$service_file" <<EOF
+[Unit]
+Description=Odoo $OE_VERSION Community ($OE_USER)
+After=network.target postgresql.service
+Requires=postgresql.service
 
-echo -e "* Start ODOO on Startup"
-sudo update-rc.d $OE_CONFIG defaults
+[Service]
+Type=simple
+User=$OE_USER
+Group=$OE_USER
+WorkingDirectory=$OE_HOME_EXT
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/python3 $OE_HOME_EXT/odoo-bin --config=$config_file
+Restart=on-failure
 
-#--------------------------------------------------
-# Install Nginx if needed
-#--------------------------------------------------
-if [ $INSTALL_NGINX = "True" ]; then
-  echo -e "\n---- Installing and setting up Nginx ----"
-  sudo apt-get install -y nginx
-  cat <<EOF > ~/odoo
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now "$OE_CONFIG.service"
+for attempt in {1..60}; do
+    if systemctl is-active --quiet "$OE_CONFIG.service" &&
+        curl -fsS --max-time 2 "http://127.0.0.1:$OE_PORT/web/health?db_server_status=1" >/dev/null 2>&1; then
+        break
+    fi
+    if [[ $attempt == 60 ]]; then
+        systemctl status "$OE_CONFIG.service" --no-pager >&2 || true
+        die "Odoo or PostgreSQL did not become ready. See /var/log/$OE_USER/$OE_CONFIG.log."
+    fi
+    sleep 1
+done
+
+if [[ $INSTALL_NGINX == True ]]; then
+    apt-get install -y --no-install-recommends nginx
+    websocket_port=$OE_PORT
+    if [[ $ODOO_WORKERS != 0 ]]; then
+        websocket_port=$LONGPOLLING_PORT
+    fi
+    cat > "$nginx_site" <<EOF
 server {
-  listen 80;
+    listen 80;
+    server_name $WEBSITE_NAME;
 
-  # set proper server name after domain set
-  server_name $WEBSITE_NAME;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-Host \$host;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_read_timeout 720s;
+    client_max_body_size 0;
 
-  # Add Headers for odoo proxy mode
-  proxy_set_header X-Forwarded-Host \$host;
-  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-  proxy_set_header X-Forwarded-Proto \$scheme;
-  proxy_set_header X-Real-IP \$remote_addr;
-  add_header X-Frame-Options "SAMEORIGIN";
-  add_header X-XSS-Protection "1; mode=block";
-  proxy_set_header X-Client-IP \$remote_addr;
-  proxy_set_header HTTP_X_FORWARDED_HOST \$remote_addr;
+    location / {
+        proxy_pass http://127.0.0.1:$OE_PORT;
+    }
 
-  #   odoo    log files
-  access_log  /var/log/nginx/$OE_USER-access.log;
-  error_log       /var/log/nginx/$OE_USER-error.log;
-
-  #   increase    proxy   buffer  size
-  proxy_buffers   16  64k;
-  proxy_buffer_size   128k;
-
-  proxy_read_timeout 900s;
-  proxy_connect_timeout 900s;
-  proxy_send_timeout 900s;
-
-  #   force   timeouts    if  the backend dies
-  proxy_next_upstream error   timeout invalid_header  http_500    http_502
-  http_503;
-
-  types {
-    text/less less;
-    text/scss scss;
-  }
-
-  #   enable  data    compression
-  gzip    on;
-  gzip_min_length 1100;
-  gzip_buffers    4   32k;
-  gzip_types  text/css text/less text/plain text/xml application/xml application/json application/javascript application/pdf image/jpeg image/png;
-  gzip_vary   on;
-  client_header_buffer_size 4k;
-  large_client_header_buffers 4 64k;
-  client_max_body_size 0;
-
-  location / {
-    proxy_pass    http://127.0.0.1:$OE_PORT;
-    # by default, do not forward anything
-    proxy_redirect off;
-  }
-
-  location /longpolling {
-    proxy_pass http://127.0.0.1:$LONGPOLLING_PORT;
-  }
-
-  location ~* .(js|css|png|jpg|jpeg|gif|ico)$ {
-    expires 2d;
-    proxy_pass http://127.0.0.1:$OE_PORT;
-    add_header Cache-Control "public, no-transform";
-  }
-
-  # cache some static data in memory for 60mins.
-  location ~ /[a-zA-Z0-9_-]*/static/ {
-    proxy_cache_valid 200 302 60m;
-    proxy_cache_valid 404      1m;
-    proxy_buffering    on;
-    expires 864000;
-    proxy_pass    http://127.0.0.1:$OE_PORT;
-  }
+    location /websocket {
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_pass http://127.0.0.1:$websocket_port;
+    }
 }
 EOF
+    ln -s "$nginx_site" "$nginx_enabled_site"
+    if ! nginx -t; then
+        rm -- "$nginx_enabled_site"
+        die "Nginx configuration validation failed. See $nginx_site."
+    fi
+    systemctl start nginx
+    systemctl reload nginx
 
-  sudo mv ~/odoo /etc/nginx/sites-available/$WEBSITE_NAME
-  sudo ln -s /etc/nginx/sites-available/$WEBSITE_NAME /etc/nginx/sites-enabled/$WEBSITE_NAME
-  sudo rm /etc/nginx/sites-enabled/default
-  sudo service nginx reload
-  sudo su root -c "printf 'proxy_mode = True\n' >> /etc/${OE_CONFIG}.conf"
-  echo "Done! The Nginx server is up and running. Configuration can be found at /etc/nginx/sites-available/$WEBSITE_NAME"
-else
-  echo "Nginx isn't installed due to choice of the user!"
+    if [[ $ENABLE_SSL == True ]]; then
+        apt-get install -y --no-install-recommends python3-certbot-nginx
+        certbot --nginx --domain "$WEBSITE_NAME" --non-interactive --agree-tos --email "$ADMIN_EMAIL" --redirect
+    fi
 fi
 
-#--------------------------------------------------
-# Enable ssl with certbot
-#--------------------------------------------------
-
-if [ $INSTALL_NGINX = "True" ] && [ $ENABLE_SSL = "True" ] && [ $ADMIN_EMAIL != "odoo@example.com" ]  && [ $WEBSITE_NAME != "_" ];then
-  sudo apt-get update -y
-  sudo apt-get install -y snapd
-  sudo snap install core; snap refresh core
-  sudo snap install --classic certbot
-  sudo apt-get install python3-certbot-nginx -y
-  sudo certbot --nginx -d $WEBSITE_NAME --noninteractive --agree-tos --email $ADMIN_EMAIL --redirect
-  sudo service nginx reload
-  echo "SSL/HTTPS is enabled!"
-else
-  echo "SSL/HTTPS isn't enabled due to choice of the user or because of a misconfiguration!"
-  if [ "$ADMIN_EMAIL" = "odoo@example.com" ]; then
-      echo "Certbot does not support registering odoo@example.com. You should use real e-mail address."
-  fi
-
-  if [ "$WEBSITE_NAME" = "_" ]; then
-      echo "Website name is set as _. Cannot obtain SSL Certificate for _. You should use real website address."
-  fi
-fi
-
-echo -e "* Starting Odoo Service"
-sudo su root -c "/etc/init.d/$OE_CONFIG start"
-echo "-----------------------------------------------------------"
-echo "Done! The Odoo server is up and running. Specifications:"
-echo "Port: $OE_PORT"
-echo "User service: $OE_USER"
-echo "Configuraton file location: /etc/${OE_CONFIG}.conf"
-echo "Logfile location: /var/log/$OE_USER"
-echo "User PostgreSQL: $OE_USER"
-echo "Code location: $OE_USER"
-echo "Addons folder: $OE_USER/$OE_CONFIG/addons/"
-echo "Password superadmin (database): $OE_SUPERADMIN"
-echo "Start Odoo service: sudo service $OE_CONFIG start"
-echo "Stop Odoo service: sudo service $OE_CONFIG stop"
-echo "Restart Odoo service: sudo service $OE_CONFIG restart"
-if [ $INSTALL_NGINX = "True" ]; then
-  echo "Nginx configuration file: /etc/nginx/sites-available/$WEBSITE_NAME"
-fi
-echo "-----------------------------------------------------------"
+echo "Odoo $OE_VERSION Community is running on port $OE_PORT."
+echo "Service: $OE_CONFIG.service"
+echo "Configuration and master database password: $config_file"
+echo "Log: /var/log/$OE_USER/$OE_CONFIG.log"
+echo "Local URL: http://127.0.0.1:$OE_PORT/web/database/manager"

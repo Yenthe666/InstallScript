@@ -1,0 +1,55 @@
+name: Install Odoo 20 on Ubuntu ARM64
+
+on:
+  push:
+    branches: ['20.0']
+    paths:
+      - odoo_install.sh
+      - .github/workflows/ubuntu-arm64.yml
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Odoo Community
+        run: |
+          test "$(dpkg --print-architecture)" = arm64
+          bash -n odoo_install.sh
+          sudo bash odoo_install.sh
+
+      - name: Verify Odoo, PostgreSQL and PDF output
+        run: |
+          sudo systemctl is-active odoo-server
+          sudo systemctl is-enabled odoo-server
+          curl -fsS 'http://127.0.0.1:8069/web/health?db_server_status=1' |
+            python3 -c 'import json, sys; data = json.load(sys.stdin); assert data == {"status": "pass", "db_server_status": True}, data'
+
+          sudo -u odoo /usr/bin/python3 /odoo/odoo-server/odoo-bin --version | grep -F 'Odoo Server 20.0'
+          sudo -u odoo /usr/bin/python3 /odoo/odoo-server/odoo-bin server -c /etc/odoo-server.conf \
+            -d odoo_install_smoke -i base --without-demo --stop-after-init --no-http
+          curl -fLsS 'http://127.0.0.1:8069/web/login?db=odoo_install_smoke' -o "$RUNNER_TEMP/login.html"
+          grep -F 'name="login"' "$RUNNER_TEMP/login.html"
+
+          wkhtmltopdf --version | grep -F 'with patched qt'
+          command -v pdftotext >/dev/null || sudo apt-get install -y poppler-utils
+          printf '%s\n' '<html><body>Odoo PDF header</body></html>' > "$RUNNER_TEMP/header.html"
+          printf '%s\n' '<html><body>Odoo PDF body</body></html>' > "$RUNNER_TEMP/body.html"
+          wkhtmltopdf --enable-local-file-access --margin-top 25mm \
+            --header-html "$RUNNER_TEMP/header.html" "$RUNNER_TEMP/body.html" "$RUNNER_TEMP/smoke.pdf"
+          pdftotext "$RUNNER_TEMP/smoke.pdf" "$RUNNER_TEMP/smoke.txt"
+          grep -F 'Odoo PDF header' "$RUNNER_TEMP/smoke.txt"
+          grep -F 'Odoo PDF body' "$RUNNER_TEMP/smoke.txt"
+
+      - name: Show service logs on failure
+        if: failure()
+        run: |
+          sudo journalctl -u odoo-server --no-pager -n 80 || true
+          sudo tail -n 80 /var/log/odoo/odoo-server.log || true

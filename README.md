@@ -1,49 +1,58 @@
-# [Odoo](https://www.odoo.com "Odoo's Homepage") Install Script X86 X32 ARM
-# Arch detection + wkhtmltopdf via Ubuntu repos (arm64/amd64/i386)
+# Odoo 20 Community en Ubuntu Server
 
-This script is based on the install script from André Schenkels (https://github.com/aschenkels-ictstudio/openerp-install-scripts)
-but goes a bit further and has been improved. This script will also give you the ability to define an xmlrpc_port in the .conf file that is generated under /etc/
-This script can be safely used in a multi-odoo code base server because the default Odoo port is changed BEFORE the Odoo is started.
+Esta rama instala Odoo 20 Community desde el código oficial en Ubuntu Server 24.04 LTS (Noble), en `arm64` o `amd64`. Usa Python 3.12 y PostgreSQL 16 de Ubuntu, habilita un servicio de systemd e instala wkhtmltopdf con Qt parcheado para los informes PDF.
 
-## Installing Nginx
-If you set the parameter ```INSTALL_NGINX``` to ```True``` you should also configure workers. Without workers you will probably get connection loss issues. Look at [the deployment guide from Odoo](https://www.odoo.com/documentation/19.0/administration/install/deploy.html) on how to configure workers.
+El instalador está pensado para una instancia nueva. Si ya hay otra instancia en el servidor, elige un usuario y puertos libres. Para migrar una base existente se requiere un proceso de actualización de Odoo.
 
-## Installation procedure
+## Instalar
 
-##### 1. Download the script:
-```
-sudo wget https://raw.githubusercontent.com/Yenthe666/InstallScript/19.0/odoo_install.sh
-```
-##### 2. Modify the parameters as you wish.
-There are a few things you can configure, this is the most used list:<br/>
-```OE_USER``` will be the username for the system user.<br/>
-```GENERATE_RANDOM_PASSWORD``` if this is set to ```True``` the script will generate a random password, if set to ```False```we'll set the password that is configured in ```OE_SUPERADMIN```. By default the value is ```True``` and the script will generate a random and secure password.<br/>
-```INSTALL_WKHTMLTOPDF``` set to ```False``` if you do not want to install Wkhtmltopdf, if you want to install it you should set it to ```True```.<br/>
-```OE_PORT``` is the port where Odoo should run on, for example 8069.<br/>
-```OE_VERSION``` is the Odoo version to install, for example ```19.0``` for Odoo V19.<br/>
-```IS_ENTERPRISE``` will install the Enterprise version on top of ```19.0``` if you set it to ```True```, set it to ```False``` if you want the community version of Odoo 19.<br/>
-```OE_SUPERADMIN``` is the master password for this Odoo installation.<br/>
-```INSTALL_NGINX``` is set to ```False``` by default. Set this to ```True``` if you want to install Nginx.<br/>
-```WEBSITE_NAME``` Set the website name here for nginx configuration<br/>
-```ENABLE_SSL``` Set this to ```True``` to install [certbot](https://github.com/certbot/certbot) and configure nginx with https using a free Let's Encrypted certificate<br/>
-```ADMIN_EMAIL``` Email is needed to register for Let's Encrypt registration. Replace the default placeholder with an email of your organisation.<br/>
-```INSTALL_NGINX``` and ```ENABLE_SSL``` must be set to ```True``` and the placeholder in ```ADMIN_EMAIL``` must be replaced with a valid email address for certbot installation<br/>
-  _By enabling SSL though Let's Encrypt you agree to the following [policies](https://www.eff.org/code/privacy/policy)_ <br/>
+Comprueba que `dpkg --print-architecture` muestre `arm64` en el servidor ARM. Descarga y ejecuta el script con un usuario que tenga acceso a `sudo`.
 
-#### 3. Make the script executable
-```
-sudo chmod +x odoo_install.sh
-```
-##### 4. Execute the script:
-```
-sudo ./odoo_install.sh
+```bash
+curl -fL https://raw.githubusercontent.com/Charliewwk/InstallScript/20.0/odoo_install.sh -o odoo_install.sh
+sudo bash odoo_install.sh
 ```
 
-## Where should I host Odoo?
-There are plenty of great services that offer good hosting. The script has been tested with a few major players such as [Google Cloud](https://cloud.google.com/), [Hetzner](https://www.hetzner.com/), [Amazon AWS](https://aws.amazon.com/) and [DigitalOcean](https://www.digitalocean.com/products/droplets/).
-If you'd like you can use my [DigitalOcean referral link](https://m.do.co/c/d605cc420682) which gives you a 200$ voucher for free for the first 60 days.
+Odoo escucha en `127.0.0.1:8069` por defecto. Para abrirlo desde tu computadora, inicia un túnel SSH y luego entra en `http://localhost:8069/web/database/manager`.
 
-## Minimal server requirements
-While technically you can run an Odoo instance on 1GB (1024MB) of RAM it is absolutely not advised. A Linux instance typically uses 300MB-500MB and the rest has to be split among Odoo, postgreSQL and others. If you install an Odoo you should make sure to use at least 2GB of RAM. This script might fail with less resources too.
-There are known issues on DigitalOcean for example where the installation crashes on 1GB RAM machines. See https://github.com/Yenthe666/InstallScript/issues/243
+```bash
+ssh -N -L 8069:127.0.0.1:8069 usuario@servidor
+```
 
+El instalador genera una contraseña maestra para el administrador de bases de datos. Para consultarla en el servidor, usa `sudo sed -n 's/^admin_passwd = //p' /etc/odoo-server.conf`. La cuenta de administrador de Odoo se configura al crear la primera base.
+
+## Opciones
+
+Pasa las opciones antes de `bash` en la orden de instalación. Por ejemplo, para habilitar el acceso directo por la red y usar el puerto 8070:
+
+```bash
+sudo ODOO_BIND_ADDRESS=0.0.0.0 OE_PORT=8070 bash odoo_install.sh
+```
+
+| Variable | Predeterminado | Uso |
+| --- | --- | --- |
+| `OE_USER` | `odoo` | Usuario del servicio y rol local de PostgreSQL. También define los nombres del servicio y de sus rutas. |
+| `OE_PORT` | `8069` | Puerto HTTP de Odoo. |
+| `ODOO_BIND_ADDRESS` | `127.0.0.1` | Usa `0.0.0.0` para escuchar en todas las interfaces IPv4. |
+| `ODOO_WORKERS` | `0` | Número de procesos HTTP. Con un valor mayor que cero, Odoo usa un puerto separado para WebSocket. |
+| `LONGPOLLING_PORT` | `8072` | Puerto gevent de Odoo cuando hay procesos HTTP. |
+| `INSTALL_WKHTMLTOPDF` | `True` | Instala el paquete con Qt parcheado para la arquitectura del servidor. |
+| `INSTALL_NGINX` | `False` | Habilita el proxy inverso. Requiere `WEBSITE_NAME` y el bind local. |
+| `WEBSITE_NAME` | vacío | Nombre DNS o IP para el sitio Nginx. |
+| `ENABLE_SSL` | `False` | Obtiene un certificado con Certbot. Requiere Nginx, un dominio público que apunte al servidor y un correo en `ADMIN_EMAIL`. |
+
+Para definir la contraseña maestra manualmente, edita `OE_SUPERADMIN` y fija `GENERATE_RANDOM_PASSWORD` en `False` en tu copia del script antes de ejecutarlo.
+
+## Verificar
+
+```bash
+sudo systemctl status odoo-server --no-pager
+curl -fsS 'http://127.0.0.1:8069/web/health?db_server_status=1'
+wkhtmltopdf --version
+```
+
+El endpoint debe devolver `"status": "pass"` y `"db_server_status": true`. La versión de wkhtmltopdf debe mostrar `with patched qt`. El registro de Odoo queda en `/var/log/odoo/odoo-server.log`, los módulos propios van en `/odoo/custom/addons` y los datos de Odoo quedan en `/odoo/data`.
+
+- [Instalación desde código fuente en Odoo 20](https://www.odoo.com/documentation/20.0/administration/on_premise/source.html)
+- [Imagen oficial de Odoo 20 para Noble y selección de wkhtmltopdf por arquitectura](https://github.com/odoo/docker/blob/master/20.0/Dockerfile)
+- [Rama del instalador para Odoo 19](https://github.com/Charliewwk/InstallScript/tree/19.0)
