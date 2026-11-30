@@ -92,6 +92,9 @@ if [[ $ODOO_WORKERS != 0 ]]; then
     [[ -z $(ss -H -ltn "sport = :$LONGPOLLING_PORT") ]] || die "Port $LONGPOLLING_PORT is already in use."
 fi
 
+# Service users must be able to traverse the working directory.
+cd /
+
 echo "Installing PostgreSQL 16 and system dependencies from Ubuntu Noble..."
 apt-get update
 apt-get install -y --no-install-recommends \

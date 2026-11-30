@@ -27,6 +27,7 @@ jobs:
 
       - name: Verify Odoo, PostgreSQL and PDF output
         run: |
+          cd /
           sudo systemctl is-active odoo-server
           sudo systemctl is-enabled odoo-server
           curl -fsS 'http://127.0.0.1:8069/web/health?db_server_status=1' |
